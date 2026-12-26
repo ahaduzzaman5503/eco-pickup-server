@@ -29,7 +29,10 @@ export async function getAdminAnalytics(req, res, next) {
         {
           $group: {
             _id: {
-              $dateToString: { format: "%Y-%m", date: "$createdAt" },
+              $dateToString: {
+                format: "%Y-%m",
+                date: { $ifNull: ["$paidAt", "$createdAt"] },
+              },
             },
             revenue: { $sum: "$amount" },
           },
@@ -52,6 +55,7 @@ export async function getAdminAnalytics(req, res, next) {
       ]),
       CollectionRequest.aggregate([
         { $unwind: "$categories" },
+        { $match: { "categories.processingStatus": "PROCESSED" } },
         {
           $group: {
             _id: null,

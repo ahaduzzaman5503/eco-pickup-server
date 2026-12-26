@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
 import Payment from "../models/Payment.js";
@@ -6,6 +7,187 @@ import { createNotification } from "../utils/notifications.js";
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
+}
+
+function matchesPaymentSession(session, payment) {
+  return (
+    session.metadata?.requestId === payment.requestId.toString() &&
+    session.metadata?.customerId === payment.customerId.toString() &&
+    session.client_reference_id === payment.customerId.toString() &&
+    session.amount_total === Math.round(Number(payment.amount) * 100) &&
+    session.currency?.toLowerCase() === payment.currency.toLowerCase()
+  );
+}
+
+async function markVerifiedPayment(session) {
+  if (session.payment_status !== "paid") return false;
+
+  const payment = await Payment.findOne({ transactionId: session.id });
+  if (!payment || !matchesPaymentSession(session, payment)) {
+    console.error(
+      `Ignoring unrecognized or mismatched paid Stripe session ${session.id}`
+    );
+    return false;
+  }
+
+  const requestFilter = {
+    _id: payment.requestId,
+    customerId: payment.customerId,
+    status: "AWAITING_PAYMENT",
+    paymentStatus: { $in: ["UNPAID", "PENDING", "FAILED"] },
+    finalFee: payment.amount,
+    $or: [
+      { paymentSessionId: session.id },
+      { paymentSessionId: "" },
+      { paymentSessionId: { $exists: false } },
+    ],
+  };
+  const paidAt = new Date();
+
+  if (payment.status === "PAID") {
+    const requestUpdate = await CollectionRequest.updateOne(requestFilter, {
+      $set: {
+        status: "PAID",
+        paymentStatus: "PAID",
+        paidTransactionId: session.id,
+        updatedAt: paidAt,
+      },
+    });
+    if (requestUpdate.modifiedCount > 0) return true;
+
+    const request = await CollectionRequest.findById(payment.requestId)
+      .select("status paidTransactionId")
+      .lean();
+    return (
+      request?.status === "PAID" &&
+      (!request.paidTransactionId || request.paidTransactionId === session.id)
+    );
+  }
+  if (!["PENDING", "FAILED"].includes(payment.status)) {
+    return false;
+  }
+
+  const requestUpdate = await CollectionRequest.updateOne(requestFilter, {
+    $set: {
+      status: "PAID",
+      paymentStatus: "PAID",
+      paidTransactionId: session.id,
+      updatedAt: paidAt,
+    },
+  });
+  if (requestUpdate.modifiedCount === 0) {
+    const request = await CollectionRequest.findById(payment.requestId)
+      .select("status paidTransactionId")
+      .lean();
+    if (
+      request?.status !== "PAID" ||
+      request.paidTransactionId !== session.id
+    ) {
+      console.error(
+        `Ignoring paid Stripe session ${session.id} because its request is no longer payable`
+      );
+      return false;
+    }
+  }
+
+  const paymentUpdate = await Payment.updateOne(
+    { _id: payment._id, status: { $in: ["PENDING", "FAILED"] } },
+    {
+      $set: {
+        status: "PAID",
+        paidAt,
+        method: session.payment_method_types?.[0] || "Stripe",
+        gatewayResponse: session,
+        updatedAt: paidAt,
+      },
+    }
+  );
+
+  if (paymentUpdate.modifiedCount > 0) {
+    await createNotification({
+      userId: payment.customerId,
+      title: "Payment completed",
+      message: "Your collection payment was verified",
+      type: "payment",
+      link: `/dashboard/requests/${payment.requestId}`,
+    });
+    return true;
+  }
+
+  const latestPayment = await Payment.findById(payment._id)
+    .select("status")
+    .lean();
+  return latestPayment?.status === "PAID";
+}
+
+async function markFailedPayment(session) {
+  const payment = await Payment.findOne({ transactionId: session.id });
+  if (!payment) return;
+
+  if (
+    session.metadata?.requestId &&
+    session.metadata.requestId !== payment.requestId.toString()
+  ) {
+    console.error(
+      `Ignoring mismatched failed Stripe session ${session.id}`
+    );
+    return;
+  }
+
+  const failedAt = new Date();
+  const paymentUpdate = await Payment.updateOne(
+    { _id: payment._id, status: "PENDING" },
+    {
+      $set: {
+        status: "FAILED",
+        gatewayResponse: session,
+        updatedAt: failedAt,
+      },
+    }
+  );
+  if (paymentUpdate.modifiedCount === 0) return;
+
+  await CollectionRequest.updateOne(
+    {
+      _id: payment.requestId,
+      customerId: payment.customerId,
+      status: "AWAITING_PAYMENT",
+      paymentStatus: "PENDING",
+      paymentSessionId: session.id,
+    },
+    { $set: { paymentStatus: "FAILED", updatedAt: failedAt } }
+  );
+}
+
+async function getReusablePendingSession(stripe, requestId) {
+  const existing = await Payment.findOne({
+    requestId,
+    status: "PENDING",
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+  if (!existing) return null;
+
+  const session = await stripe.checkout.sessions.retrieve(
+    existing.transactionId
+  );
+  if (session.payment_status === "paid") {
+    const verified = await markVerifiedPayment(session);
+    return verified ? { paid: true } : { invalid: true };
+  }
+
+  if (
+    (session.status === "open" && session.payment_status === "unpaid") ||
+    (session.status === "complete" && session.payment_status === "unpaid")
+  ) {
+    return {
+      pending: true,
+      url: existing.sessionUrl || session.url || "",
+    };
+  }
+
+  await markFailedPayment(session);
+  return null;
 }
 
 export async function createCheckoutSession(req, res, next) {
@@ -17,118 +199,139 @@ export async function createCheckoutSession(req, res, next) {
     const request = await CollectionRequest.findOne({
       _id: req.body.requestId,
       customerId: req.user._id,
-      status: "AWAITING_PAYMENT",
-      paymentStatus: { $in: ["UNPAID", "PENDING", "FAILED"] },
     });
     if (!request) {
+      return fail(res, 404, "Collection request not found");
+    }
+    if (request.status === "PAID" || request.paymentStatus === "PAID") {
+      return fail(res, 409, "This request is already paid");
+    }
+    if (
+      request.status !== "AWAITING_PAYMENT" ||
+      !["UNPAID", "PENDING", "FAILED"].includes(request.paymentStatus)
+    ) {
       return fail(res, 404, "Payment is not available for this request");
     }
-    if (!request.finalFee || request.finalFee <= 0) {
+    if (!Number.isFinite(request.finalFee) || request.finalFee <= 0) {
       return fail(res, 409, "A valid final collection fee is required");
     }
 
-    let existing = await Payment.findOne({
+    const stripe = getStripe();
+    const paidPayment = await Payment.findOne({
       requestId: request._id,
-      status: { $in: ["PENDING", "PAID"] },
+      status: "PAID",
     }).lean();
-    if (existing?.status === "PAID") {
+    if (paidPayment) {
+      const session = await stripe.checkout.sessions.retrieve(
+        paidPayment.transactionId
+      );
+      await markVerifiedPayment(session);
       return fail(res, 409, "This request is already paid");
     }
-    if (existing?.sessionUrl) {
-      const existingSession = await getStripe().checkout.sessions.retrieve(
-        existing.transactionId
-      );
 
-      if (
-        existingSession.status === "complete" &&
-        existingSession.payment_status === "paid"
-      ) {
-        await Payment.updateOne(
-          { _id: existing._id },
-          {
-            $set: {
-              status: "PAID",
-              gatewayResponse: existingSession,
-              updatedAt: new Date(),
-            },
-          }
-        );
-        await CollectionRequest.updateOne(
-          { _id: request._id, status: "AWAITING_PAYMENT" },
-          {
-            $set: {
-              status: "PAID",
-              paymentStatus: "PAID",
-              updatedAt: new Date(),
-            },
-          }
-        );
-        return fail(res, 409, "This request is already paid");
-      }
-
-      if (
-        (existingSession.status === "open" &&
-          existingSession.payment_status === "unpaid") ||
-        (existingSession.status === "complete" &&
-          existingSession.payment_status === "unpaid")
-      ) {
-        return res.json({ success: true, url: existing.sessionUrl });
-      }
-
-      await Payment.updateOne(
-        { _id: existing._id },
-        {
-          $set: {
-            status: "FAILED",
-            gatewayResponse: existingSession,
-            updatedAt: new Date(),
-          },
-        }
+    let reusable = await getReusablePendingSession(stripe, request._id);
+    if (reusable?.paid) {
+      return fail(res, 409, "This request is already paid");
+    }
+    if (reusable?.invalid) {
+      return fail(res, 409, "The existing payment session could not be verified");
+    }
+    if (reusable?.pending) {
+      if (reusable.url) return res.json({ success: true, url: reusable.url });
+      return fail(
+        res,
+        409,
+        "A payment is still being confirmed. Please check again shortly."
       );
-      await CollectionRequest.updateOne(
-        { _id: request._id, status: "AWAITING_PAYMENT" },
-        {
-          $set: {
-            paymentStatus: "FAILED",
-            updatedAt: new Date(),
-          },
-        }
-      );
-      existing = null;
     }
 
-    const clientUrl = (process.env.CLIENT_URL || "http://localhost:3000").replace(
-      /\/$/,
-      ""
-    );
-    const stripe = getStripe();
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: "bdt",
-            unit_amount: Math.round(request.finalFee * 100),
-            product_data: {
-              name: `EcoPickup collection ${request.requestNumber}`,
-            },
-          },
-        },
-      ],
-      client_reference_id: req.user.id,
-      metadata: {
-        requestId: request._id.toString(),
-        customerId: req.user.id,
+    const lockToken = crypto.randomBytes(16).toString("hex");
+    const lockNow = new Date();
+    const lockedRequest = await CollectionRequest.findOneAndUpdate(
+      {
+        _id: request._id,
+        customerId: req.user._id,
+        status: "AWAITING_PAYMENT",
+        paymentStatus: { $in: ["UNPAID", "PENDING", "FAILED"] },
+        $or: [
+          { paymentSessionLockExpiresAt: null },
+          { paymentSessionLockExpiresAt: { $exists: false } },
+          { paymentSessionLockExpiresAt: { $lte: lockNow } },
+        ],
       },
-      success_url: `${clientUrl}/dashboard/payment/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${clientUrl}/dashboard/payment/cancel`,
-    });
-
-    await Payment.updateOne(
-      existing ? { _id: existing._id } : { transactionId: session.id },
       {
         $set: {
+          paymentSessionLockToken: lockToken,
+          paymentSessionLockExpiresAt: new Date(
+            lockNow.getTime() + 5 * 60 * 1000
+          ),
+        },
+      },
+      { new: true }
+    );
+    if (!lockedRequest) {
+      return fail(
+        res,
+        409,
+        "A payment session is being prepared. Please retry in a moment."
+      );
+    }
+
+    try {
+      reusable = await getReusablePendingSession(stripe, request._id);
+      if (reusable?.paid) {
+        return fail(res, 409, "This request is already paid");
+      }
+      if (reusable?.invalid) {
+        return fail(
+          res,
+          409,
+          "The existing payment session could not be verified"
+        );
+      }
+      if (reusable?.pending) {
+        if (reusable.url) {
+          return res.json({ success: true, url: reusable.url });
+        }
+        return fail(
+          res,
+          409,
+          "A payment is still being confirmed. Please check again shortly."
+        );
+      }
+
+      const clientUrl = (process.env.CLIENT_URL || "http://localhost:3000").replace(
+        /\/$/,
+        ""
+      );
+      const session = await stripe.checkout.sessions.create(
+        {
+          mode: "payment",
+          line_items: [
+            {
+              quantity: 1,
+              price_data: {
+                currency: "bdt",
+                unit_amount: Math.round(request.finalFee * 100),
+                product_data: {
+                  name: `EcoPickup collection ${request.requestNumber}`,
+                },
+              },
+            },
+          ],
+          client_reference_id: req.user.id,
+          metadata: {
+            requestId: request._id.toString(),
+            customerId: req.user.id,
+          },
+          success_url: `${clientUrl}/dashboard/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${clientUrl}/dashboard/payment/cancel`,
+        },
+        { idempotencyKey: lockToken }
+      );
+
+      try {
+        await Payment.create({
           requestId: request._id,
           customerId: req.user._id,
           transactionId: session.id,
@@ -138,24 +341,114 @@ export async function createCheckoutSession(req, res, next) {
           status: "PENDING",
           sessionUrl: session.url,
           gatewayResponse: {},
-          updatedAt: new Date(),
-        },
-        $setOnInsert: { createdAt: new Date() },
-      },
-      { upsert: true }
-    );
-
-    await CollectionRequest.updateOne(
-      { _id: request._id, status: "AWAITING_PAYMENT" },
-      {
-        $set: {
-          paymentStatus: "PENDING",
-          updatedAt: new Date(),
-        },
+        });
+        const requestUpdate = await CollectionRequest.updateOne(
+          {
+            _id: request._id,
+            customerId: req.user._id,
+            status: "AWAITING_PAYMENT",
+            paymentSessionLockToken: lockToken,
+          },
+          {
+            $set: {
+              paymentStatus: "PENDING",
+              paymentSessionId: session.id,
+              updatedAt: new Date(),
+            },
+          }
+        );
+        if (requestUpdate.matchedCount === 0) {
+          await Payment.updateOne(
+            { transactionId: session.id, status: "PENDING" },
+            { $set: { status: "FAILED", updatedAt: new Date() } }
+          );
+          await stripe.checkout.sessions.expire(session.id);
+          return fail(
+            res,
+            409,
+            "The request changed while payment was being prepared. Please try again."
+          );
+        }
+      } catch (error) {
+        try {
+          await stripe.checkout.sessions.expire(session.id);
+        } catch (expireError) {
+          console.error(
+            `Could not expire Stripe session ${session.id} after setup failed:`,
+            expireError
+          );
+        }
+        throw error;
       }
-    );
 
-    res.json({ success: true, url: session.url });
+      res.json({ success: true, url: session.url });
+    } finally {
+      await CollectionRequest.updateOne(
+        { _id: request._id, paymentSessionLockToken: lockToken },
+        {
+          $unset: {
+            paymentSessionLockToken: "",
+            paymentSessionLockExpiresAt: "",
+          },
+        }
+      );
+    }
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getMyPaymentSession(req, res, next) {
+  try {
+    const sessionId =
+      typeof req.params.sessionId === "string"
+        ? req.params.sessionId.trim()
+        : "";
+    if (!sessionId || sessionId.length > 255) {
+      return fail(res, 400, "Invalid payment session ID");
+    }
+
+    const payment = await Payment.findOne({
+      transactionId: sessionId,
+      customerId: req.user._id,
+    });
+    if (!payment) {
+      return fail(res, 404, "Payment session not found");
+    }
+
+    const session = await getStripe().checkout.sessions.retrieve(sessionId);
+    if (!matchesPaymentSession(session, payment)) {
+      return fail(res, 409, "Payment session details could not be verified");
+    }
+    if (session.payment_status === "paid") {
+      const verified = await markVerifiedPayment(session);
+      if (!verified) {
+        return fail(res, 409, "Payment has not been verified for this request");
+      }
+    } else if (session.status === "expired") {
+      await markFailedPayment(session);
+    }
+
+    const [latestPayment, request] = await Promise.all([
+      Payment.findById(payment._id)
+        .select("transactionId amount currency method status paidAt")
+        .lean(),
+      CollectionRequest.findOne({
+        _id: payment.requestId,
+        customerId: req.user._id,
+      })
+        .select("requestNumber status paymentStatus")
+        .lean(),
+    ]);
+    if (!request) {
+      return fail(res, 404, "Collection request not found");
+    }
+
+    res.json({
+      success: true,
+      payment: latestPayment,
+      request,
+    });
   } catch (error) {
     next(error);
   }
@@ -182,80 +475,12 @@ export async function handleStripeWebhook(req, res) {
       event.type === "checkout.session.completed" ||
       event.type === "checkout.session.async_payment_succeeded"
     ) {
-      const session = event.data.object;
-      if (session.payment_status !== "paid") {
-        return res.json({ received: true });
-      }
-
-      const requestId = session.metadata?.requestId;
-      if (!mongoose.isValidObjectId(requestId)) {
-        return res.json({ received: true });
-      }
-
-      await Payment.updateOne(
-        { transactionId: session.id },
-        {
-          $set: {
-            status: "PAID",
-            method: session.payment_method_types?.[0] || "Stripe",
-            gatewayResponse: session,
-            updatedAt: new Date(),
-          },
-        }
-      );
-
-      await CollectionRequest.updateOne(
-        { _id: requestId, status: "AWAITING_PAYMENT" },
-        {
-          $set: {
-            status: "PAID",
-            paymentStatus: "PAID",
-            updatedAt: new Date(),
-          },
-        }
-      );
-
-      const request = await CollectionRequest.findById(requestId).lean();
-      if (request) {
-        await createNotification({
-          userId: request.customerId,
-          title: "Payment completed",
-          message: `${request.requestNumber} payment was verified`,
-          type: "payment",
-          link: `/dashboard/requests/${request._id}`,
-        });
-      }
-    }
-
-    if (
+      await markVerifiedPayment(event.data.object);
+    } else if (
       event.type === "checkout.session.expired" ||
       event.type === "checkout.session.async_payment_failed"
     ) {
-      const session = event.data.object;
-      const requestId = session.metadata?.requestId;
-
-      await Payment.updateOne(
-        { transactionId: session.id },
-        {
-          $set: {
-            status: "FAILED",
-            gatewayResponse: session,
-            updatedAt: new Date(),
-          },
-        }
-      );
-
-      if (mongoose.isValidObjectId(requestId)) {
-        await CollectionRequest.updateOne(
-          { _id: requestId, status: "AWAITING_PAYMENT" },
-          {
-            $set: {
-              paymentStatus: "FAILED",
-              updatedAt: new Date(),
-            },
-          }
-        );
-      }
+      await markFailedPayment(event.data.object);
     }
 
     res.json({ received: true });

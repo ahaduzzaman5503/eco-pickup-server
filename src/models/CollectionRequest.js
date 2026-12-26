@@ -145,6 +145,24 @@ const collectionRequestSchema = new mongoose.Schema(
       default: "UNPAID",
       index: true,
     },
+    paymentSessionId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    paymentSessionLockToken: {
+      type: String,
+      default: "",
+    },
+    paymentSessionLockExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    paidTransactionId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     estimatedFee: {
       type: Number,
       required: true,

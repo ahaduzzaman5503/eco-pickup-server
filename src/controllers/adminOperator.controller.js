@@ -39,7 +39,8 @@ export async function listOperators(req, res, next) {
     }
 
     if (req.query.active !== undefined) {
-      filter.active = req.query.active === "true";
+      filter.active =
+        req.query.active === "true" ? { $ne: false } : false;
     }
 
     const [items, total] = await Promise.all([
@@ -74,13 +75,14 @@ export async function getOperatorDetails(req, res, next) {
     }
 
     const operatorId = new mongoose.Types.ObjectId(req.params.id);
+    const { page, limit } = getPagination(req.query);
     const operator = await mongoose.connection.db.collection("user").findOne({
       _id: operatorId,
       role: "operator",
     });
     if (!operator) return fail(res, 404, "Operator not found");
 
-    const [requestStats, recentRequests] = await Promise.all([
+    const [requestStats, assignedRequests, totalRequests] = await Promise.all([
       CollectionRequest.aggregate([
         { $match: { operatorId } },
         {
@@ -126,9 +128,11 @@ export async function getOperatorDetails(req, res, next) {
       ]),
       CollectionRequest.find({ operatorId })
         .sort({ createdAt: -1 })
-        .limit(5)
-        .select("requestNumber status preferredPickupDate createdAt")
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select("requestNumber status preferredPickupDate pickupAddress")
         .lean(),
+      CollectionRequest.countDocuments({ operatorId }),
     ]);
 
     res.json({
@@ -141,7 +145,13 @@ export async function getOperatorDetails(req, res, next) {
         completed: 0,
         collectedWeight: 0,
       },
-      recentRequests,
+      assignedRequests,
+      pagination: {
+        page,
+        limit,
+        total: totalRequests,
+        totalPages: Math.ceil(totalRequests / limit),
+      },
     });
   } catch (error) {
     next(error);
@@ -289,8 +299,19 @@ export async function updateOperator(req, res, next) {
     }
 
     const users = mongoose.connection.db.collection("user");
+    const operatorId = new mongoose.Types.ObjectId(req.params.id);
+    if (data.email) {
+      const existing = await users.findOne({
+        email: data.email,
+        _id: { $ne: operatorId },
+      });
+      if (existing) {
+        return fail(res, 409, "An account with this email already exists");
+      }
+    }
+
     const result = await users.updateOne(
-      { _id: new mongoose.Types.ObjectId(req.params.id), role: "operator" },
+      { _id: operatorId, role: "operator" },
       { $set: { ...data, updatedAt: new Date() } }
     );
     if (result.matchedCount === 0) {
@@ -299,6 +320,9 @@ export async function updateOperator(req, res, next) {
 
     res.json({ success: true, message: "Operator updated" });
   } catch (error) {
+    if (error?.code === 11000) {
+      return fail(res, 409, "An account with this email already exists");
+    }
     next(error);
   }
 }

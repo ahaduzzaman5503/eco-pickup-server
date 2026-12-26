@@ -47,6 +47,10 @@ const paymentSchema = new mongoose.Schema(
       default: "PENDING",
       index: true,
     },
+    paidAt: {
+      type: Date,
+      default: null,
+    },
     gatewayResponse: {
       type: mongoose.Schema.Types.Mixed,
       default: {},

@@ -31,19 +31,19 @@ export function validateCategoryInput(body = {}) {
     data.pricePerKg = pricePerKg;
   }
 
-  if (body.acceptedWasteExamples !== undefined) {
-    if (
-      !Array.isArray(body.acceptedWasteExamples) ||
-      body.acceptedWasteExamples.some(
-        (item) => typeof item !== "string" || item.trim().length === 0
-      )
-    ) {
-      errors.acceptedWasteExamples = "Examples must be a list of strings";
-    } else {
-      data.acceptedWasteExamples = body.acceptedWasteExamples.map((item) =>
-        item.trim()
-      );
-    }
+  if (
+    !Array.isArray(body.acceptedWasteExamples) ||
+    body.acceptedWasteExamples.length === 0 ||
+    body.acceptedWasteExamples.some(
+      (item) => typeof item !== "string" || item.trim().length === 0
+    )
+  ) {
+    errors.acceptedWasteExamples =
+      "Add at least one accepted waste example";
+  } else {
+    data.acceptedWasteExamples = body.acceptedWasteExamples.map((item) =>
+      item.trim()
+    );
   }
 
   if (body.active !== undefined) {
@@ -81,8 +81,8 @@ export function validateAreaInput(body = {}) {
 
   const description =
     typeof body.description === "string" ? body.description.trim() : "";
-  if (description.length > 1000) {
-    errors.description = "Description must be 1000 characters or less";
+  if (description.length < 5 || description.length > 1000) {
+    errors.description = "Description must be 5 to 1000 characters";
   } else {
     data.description = description;
   }
@@ -121,14 +121,16 @@ export function validateOperatorInput(
 
   if (shouldCheck("phone")) {
     const phone = typeof body.phone === "string" ? body.phone.trim() : "";
-    if (phone && !/^[+0-9()\-\s]{7,20}$/.test(phone)) {
+    if (create && !phone) {
+      errors.phone = "Phone number is required";
+    } else if (phone && !/^[+0-9()\-\s]{7,20}$/.test(phone)) {
       errors.phone = "Enter a valid phone number";
     } else {
       data.phone = phone;
     }
   }
 
-  if (create) {
+  if (create || shouldCheck("email")) {
     const email =
       typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!/^\S+@\S+\.\S+$/.test(email)) {
@@ -136,7 +138,9 @@ export function validateOperatorInput(
     } else {
       data.email = email;
     }
+  }
 
+  if (create) {
     const password = typeof body.password === "string" ? body.password : "";
     if (
       password.length < 8 ||
@@ -158,9 +162,14 @@ export function validateOperatorInput(
       data.active = body.active;
     }
 
-    if (partial && Object.keys(data).length === 0) {
-      errors.general = "No valid operator fields provided";
-    }
+  }
+
+  if (
+    partial &&
+    Object.keys(data).length === 0 &&
+    Object.keys(errors).length === 0
+  ) {
+    errors.general = "No valid operator fields provided";
   }
 
   return {

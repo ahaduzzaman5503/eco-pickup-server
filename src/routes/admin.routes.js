@@ -22,6 +22,7 @@ import {
 } from "../controllers/adminOperator.controller.js";
 import {
   approveRequest,
+  cancelRequest,
   getRequest,
   listRequests,
   reassignRequest,
@@ -70,5 +71,6 @@ router.get("/requests/:id", getRequest);
 router.patch("/requests/:id/approve", approveRequest);
 router.patch("/requests/:id/reject", rejectRequest);
 router.patch("/requests/:id/reassign", reassignRequest);
+router.patch("/requests/:id/cancel", cancelRequest);
 
 export default router;

@@ -18,6 +18,16 @@ const wasteCategorySchema = new mongoose.Schema(
     acceptedWasteExamples: {
       type: [String],
       default: [],
+      validate: {
+        validator: (examples) =>
+          Array.isArray(examples) &&
+          examples.length > 0 &&
+          examples.every(
+            (example) =>
+              typeof example === "string" && example.trim().length > 0
+          ),
+        message: "Add at least one accepted waste example",
+      },
     },
     image: {
       type: String,

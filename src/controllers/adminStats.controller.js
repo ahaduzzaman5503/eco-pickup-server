@@ -49,7 +49,13 @@ export async function getAdminStats(req, res, next) {
                   in: {
                     $add: [
                       "$$value",
-                      { $ifNull: ["$$this.recyclableWeight", 0] },
+                      {
+                        $cond: [
+                          { $eq: ["$$this.processingStatus", "PROCESSED"] },
+                          { $ifNull: ["$$this.recyclableWeight", 0] },
+                          0,
+                        ],
+                      },
                     ],
                   },
                 },

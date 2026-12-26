@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
+import RecyclingCenter from "../models/RecyclingCenter.js";
 import { REQUEST_STATUSES } from "../config/constants.js";
 import { createNotification } from "../utils/notifications.js";
 
@@ -44,7 +45,7 @@ function validateSchedule(body) {
 export async function getOperatorStats(req, res, next) {
   try {
     const operatorId = req.user._id;
-    const [statsRows, categoryRows] = await Promise.all([
+    const [statsRows, categoryRows, statusRows] = await Promise.all([
       CollectionRequest.aggregate([
         { $match: { operatorId } },
         {
@@ -92,8 +93,16 @@ export async function getOperatorStats(req, res, next) {
         },
       ]),
       CollectionRequest.aggregate([
-        { $match: { operatorId } },
+        {
+          $match: {
+            operatorId,
+            status: {
+              $in: ["COLLECTED", "AWAITING_PAYMENT", "PAID", "COMPLETED"],
+            },
+          },
+        },
         { $unwind: "$categories" },
+        { $match: { "categories.actualWeight": { $ne: null } } },
         {
           $group: {
             _id: "$categories.categoryName",
@@ -101,6 +110,11 @@ export async function getOperatorStats(req, res, next) {
           },
         },
         { $sort: { weight: -1 } },
+      ]),
+      CollectionRequest.aggregate([
+        { $match: { operatorId } },
+        { $group: { _id: "$status", requests: { $sum: 1 } } },
+        { $sort: { requests: -1, _id: 1 } },
       ]),
     ]);
 
@@ -116,6 +130,7 @@ export async function getOperatorStats(req, res, next) {
         totalCollectedWeight: stats.totalCollectedWeight || 0,
       },
       categoryDistribution: categoryRows,
+      statusDistribution: statusRows,
     });
   } catch (error) {
     next(error);
@@ -151,10 +166,34 @@ export async function listAssignedRequests(req, res, next) {
         .lean(),
       CollectionRequest.countDocuments(filter),
     ]);
+    const customerIds = [
+      ...new Map(
+        requests.map((request) => [
+          request.customerId.toString(),
+          request.customerId,
+        ])
+      ).values(),
+    ];
+    const customers =
+      customerIds.length === 0
+        ? []
+        : await mongoose.connection.db
+            .collection("user")
+            .find({ _id: { $in: customerIds } })
+            .project({ name: 1 })
+            .toArray();
+    const customerNameById = new Map(
+      customers.map((customer) => [customer._id.toString(), customer.name])
+    );
 
     res.json({
       success: true,
-      requests,
+      requests: requests.map((request) => ({
+        ...request,
+        customer: {
+          name: customerNameById.get(request.customerId.toString()) || "",
+        },
+      })),
       pagination: {
         page,
         limit,
@@ -381,6 +420,29 @@ export async function recordRecycling(req, res, next) {
       request.categories.map((item) => [item.categoryId.toString(), item])
     );
     const seen = new Set();
+    const recyclingCenterNames = [
+      ...new Set(
+        req.body.categories
+          .map((item) =>
+            typeof item?.recyclingCenter === "string"
+              ? item.recyclingCenter.trim()
+              : ""
+          )
+          .filter(Boolean)
+      ),
+    ];
+    const activeCenters =
+      recyclingCenterNames.length === 0
+        ? []
+        : await RecyclingCenter.find({
+            active: true,
+            name: { $in: recyclingCenterNames },
+          })
+            .select("name")
+            .lean();
+    const activeCenterNames = new Set(
+      activeCenters.map((center) => center.name)
+    );
 
     for (const item of req.body.categories) {
       const categoryId = item?.categoryId;
@@ -401,7 +463,9 @@ export async function recordRecycling(req, res, next) {
         !Number.isFinite(nonRecyclable) ||
         recyclable < 0 ||
         nonRecyclable < 0 ||
-        recyclable + nonRecyclable !== selected.actualWeight
+        Math.abs(
+          recyclable + nonRecyclable - selected.actualWeight
+        ) > 1e-6
       ) {
         return fail(
           res,
@@ -410,12 +474,17 @@ export async function recordRecycling(req, res, next) {
         );
       }
 
-      selected.recyclableWeight = recyclable;
-      selected.nonRecyclableWeight = nonRecyclable;
-      selected.recyclingCenter =
+      const recyclingCenter =
         typeof item.recyclingCenter === "string"
           ? item.recyclingCenter.trim()
           : "";
+      if (recyclingCenter && !activeCenterNames.has(recyclingCenter)) {
+        return fail(res, 400, "Select an active recycling center");
+      }
+
+      selected.recyclableWeight = recyclable;
+      selected.nonRecyclableWeight = nonRecyclable;
+      selected.recyclingCenter = recyclingCenter;
       selected.processingNotes =
         typeof item.processingNotes === "string"
           ? item.processingNotes.trim()

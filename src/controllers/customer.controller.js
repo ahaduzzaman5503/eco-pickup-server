@@ -219,7 +219,12 @@ export async function cancelMyRequest(req, res, next) {
 export async function getCustomerStats(req, res, next) {
   try {
     const customerId = req.user._id;
-    const [requestStats, paidStats, recentRequests] = await Promise.all([
+    const [
+      requestStats,
+      paidStats,
+      recentRequests,
+      statusOverview,
+    ] = await Promise.all([
       CollectionRequest.aggregate([
         { $match: { customerId } },
         {
@@ -227,7 +232,13 @@ export async function getCustomerStats(req, res, next) {
             _id: null,
             totalRequests: { $sum: 1 },
             pendingRequests: {
-              $sum: { $cond: [{ $eq: ["$status", "REQUESTED"] }, 1, 0] },
+              $sum: {
+                $cond: [
+                  { $in: ["$status", ["REQUESTED", "APPROVED"]] },
+                  1,
+                  0,
+                ],
+              },
             },
             scheduledPickups: {
               $sum: { $cond: [{ $eq: ["$status", "SCHEDULED"] }, 1, 0] },
@@ -260,6 +271,11 @@ export async function getCustomerStats(req, res, next) {
         .sort({ createdAt: -1 })
         .limit(5)
         .lean(),
+      CollectionRequest.aggregate([
+        { $match: { customerId } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $sort: { count: -1, _id: 1 } },
+      ]),
     ]);
 
     const stats = requestStats[0] || {};
@@ -274,6 +290,10 @@ export async function getCustomerStats(req, res, next) {
         totalAmountPaid: paidStats[0]?.totalPaid || 0,
       },
       recentRequests,
+      statusOverview: statusOverview.map(({ _id, count }) => ({
+        status: _id,
+        count,
+      })),
     });
   } catch (error) {
     next(error);
@@ -293,9 +313,26 @@ export async function listMyPayments(req, res, next) {
       Payment.countDocuments(filter),
     ]);
 
+    const requestNumbers = await CollectionRequest.find({
+      _id: { $in: payments.map((payment) => payment.requestId) },
+      customerId: req.user._id,
+    })
+      .select("_id requestNumber")
+      .lean();
+    const requestNumberById = new Map(
+      requestNumbers.map((request) => [
+        request._id.toString(),
+        request.requestNumber,
+      ])
+    );
+
     res.json({
       success: true,
-      payments,
+      payments: payments.map((payment) => ({
+        ...payment,
+        requestNumber:
+          requestNumberById.get(payment.requestId.toString()) || null,
+      })),
       pagination: {
         page,
         limit,
@@ -322,7 +359,10 @@ export async function getMyPayment(req, res, next) {
       return fail(res, 404, "Payment record not found");
     }
 
-    const request = await CollectionRequest.findById(payment.requestId)
+    const request = await CollectionRequest.findOne({
+      _id: payment.requestId,
+      customerId: req.user._id,
+    })
       .select("requestNumber status paymentStatus finalFee")
       .lean();
 

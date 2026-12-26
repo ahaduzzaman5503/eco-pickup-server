@@ -70,6 +70,7 @@ export async function listRequests(req, res, next) {
                 requestNumber: 1,
                 status: 1,
                 paymentStatus: 1,
+                operatorId: 1,
                 estimatedFee: 1,
                 finalFee: 1,
                 preferredPickupDate: 1,
@@ -215,7 +216,10 @@ export async function rejectRequest(req, res, next) {
     }
 
     const request = await CollectionRequest.findOneAndUpdate(
-      { _id: req.params.id, status: { $in: ["REQUESTED", "APPROVED"] } },
+      {
+        _id: req.params.id,
+        status: { $in: ["REQUESTED", "APPROVED", "SCHEDULED"] },
+      },
       {
         $set: {
           status: "REJECTED",
@@ -236,6 +240,61 @@ export async function rejectRequest(req, res, next) {
       type: "request",
       link: `/dashboard/requests/${request._id}`,
     });
+    if (request.operatorId) {
+      await createNotification({
+        userId: request.operatorId,
+        title: "Assigned request rejected",
+        message: `${request.requestNumber} was rejected by Admin`,
+        type: "request",
+        link: `/operator/requests/${request._id}`,
+      });
+    }
+
+    res.json({ success: true, request });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function cancelRequest(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return fail(res, 400, "Invalid request ID");
+    }
+
+    const request = await CollectionRequest.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        status: { $in: ["REQUESTED", "APPROVED", "SCHEDULED"] },
+      },
+      { $set: { status: "CANCELLED", updatedAt: new Date() } },
+      { new: true }
+    );
+    if (!request) {
+      return fail(res, 409, "Only requests before collection can be cancelled");
+    }
+
+    const notifications = [
+      createNotification({
+        userId: request.customerId,
+        title: "Request cancelled",
+        message: `${request.requestNumber} was cancelled by Admin`,
+        type: "request",
+        link: `/dashboard/requests/${request._id}`,
+      }),
+    ];
+    if (request.operatorId) {
+      notifications.push(
+        createNotification({
+          userId: request.operatorId,
+          title: "Assigned request cancelled",
+          message: `${request.requestNumber} was cancelled by Admin`,
+          type: "request",
+          link: `/operator/requests/${request._id}`,
+        })
+      );
+    }
+    await Promise.all(notifications);
 
     res.json({ success: true, request });
   } catch (error) {
