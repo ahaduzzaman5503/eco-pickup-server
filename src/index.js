@@ -3,13 +3,40 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
+import { connectDB } from "./config/db.js";
+import userRoutes from "./routes/user.routes.js";
+import publicRoutes from "./routes/public.routes.js";
+import customerRoutes from "./routes/customer.routes.js";
+import profileRoutes from "./routes/profile.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
+import operatorRoutes from "./routes/operator.routes.js";
+import { handleStripeWebhook } from "./controllers/payment.controller.js";
+import aiRoutes from "./routes/ai.routes.js";
+import notificationRoutes from "./routes/notification.routes.js";
+import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors({ origin: process.env.CLIENT_URL }));
+
+app.post(
+  "/api/webhooks/stripe",
+  express.raw({ type: "application/json" }),
+  handleStripeWebhook
+);
+
 app.use(express.json());
+
+app.use("/api", userRoutes);
+app.use("/api", publicRoutes);
+app.use("/api/customer", customerRoutes);
+app.use("/api/profile", profileRoutes);
+app.use("/api/admin", adminRoutes);
+app.use("/api/operator", operatorRoutes);
+app.use("/api/ai", aiRoutes);
+app.use("/api/notifications", notificationRoutes);
 
 // Health check
 app.get("/api/health", (req, res) => {
@@ -20,10 +47,13 @@ app.get("/api/health", (req, res) => {
   });
 });
 
+app.use(notFound);
+app.use(errorHandler);
+
 // Start server
 const startServer = async () => {
   try {
-    await mongoose.connect(process.env.MONGODB_URI);
+    await connectDB();
 
     console.log("MongoDB connected successfully!");
 

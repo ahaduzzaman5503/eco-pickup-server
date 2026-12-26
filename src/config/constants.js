@@ -1,0 +1,27 @@
+export const USER_ROLES = ["customer", "operator", "admin"];
+
+export const REQUEST_STATUSES = [
+  "REQUESTED",
+  "APPROVED",
+  "REJECTED",
+  "SCHEDULED",
+  "COLLECTED",
+  "AWAITING_PAYMENT",
+  "PAID",
+  "COMPLETED",
+  "CANCELLED",
+];
+
+export const PAYMENT_STATUSES = ["UNPAID", "PENDING", "PAID", "FAILED"];
+
+export const PROCESSING_STATUSES = ["PENDING", "PROCESSED"];
+
+export const COLLECTION_REQUEST_STATUS_FLOW = [
+  "REQUESTED",
+  "APPROVED",
+  "SCHEDULED",
+  "COLLECTED",
+  "AWAITING_PAYMENT",
+  "PAID",
+  "COMPLETED",
+];
