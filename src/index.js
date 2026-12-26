@@ -20,6 +20,14 @@ const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors({ origin: process.env.CLIENT_URL }));
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post(
   "/api/webhooks/stripe",
@@ -51,20 +59,24 @@ app.use(notFound);
 app.use(errorHandler);
 
 // Start server
-const startServer = async () => {
-  try {
-    await connectDB();
+if (process.env.VERCEL !== "1") {
+  const startServer = async () => {
+    try {
+      await connectDB();
 
-    console.log("MongoDB connected successfully!");
+      console.log("MongoDB connected successfully!");
 
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
-    });
-  } catch (error) {
-    console.error("Server startup failed:", error.message);
-    process.exit(1);
-  }
-};
+      app.listen(PORT, () => {
+        console.log(`Server running on port ${PORT}`);
+      });
+    } catch (error) {
+      console.error("Server startup failed:", error.message);
+      process.exit(1);
+    }
+  };
 
-startServer();
+  startServer();
+}
+
+export default app;
 
