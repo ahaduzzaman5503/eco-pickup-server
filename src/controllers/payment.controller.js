@@ -26,7 +26,7 @@ async function markVerifiedPayment(session) {
   const payment = await Payment.findOne({ transactionId: session.id });
   if (!payment || !matchesPaymentSession(session, payment)) {
     console.error(
-      `Ignoring unrecognized or mismatched paid Stripe session ${session.id}`
+      `Ignoring unrecognized or mismatched paid Stripe session ${session.id}`,
     );
     return false;
   }
@@ -85,7 +85,7 @@ async function markVerifiedPayment(session) {
       request.paidTransactionId !== session.id
     ) {
       console.error(
-        `Ignoring paid Stripe session ${session.id} because its request is no longer payable`
+        `Ignoring paid Stripe session ${session.id} because its request is no longer payable`,
       );
       return false;
     }
@@ -101,7 +101,7 @@ async function markVerifiedPayment(session) {
         gatewayResponse: session,
         updatedAt: paidAt,
       },
-    }
+    },
   );
 
   if (paymentUpdate.modifiedCount > 0) {
@@ -127,7 +127,7 @@ async function markFailedPayment(session) {
 
   if (!matchesPaymentSession(session, payment)) {
     console.error(
-      `Ignoring unrecognized or mismatched failed Stripe session ${session.id}`
+      `Ignoring unrecognized or mismatched failed Stripe session ${session.id}`,
     );
     return;
   }
@@ -141,7 +141,7 @@ async function markFailedPayment(session) {
         gatewayResponse: session,
         updatedAt: failedAt,
       },
-    }
+    },
   );
   if (paymentUpdate.modifiedCount === 0) return;
 
@@ -153,7 +153,7 @@ async function markFailedPayment(session) {
       paymentStatus: "PENDING",
       paymentSessionId: session.id,
     },
-    { $set: { paymentStatus: "FAILED", updatedAt: failedAt } }
+    { $set: { paymentStatus: "FAILED", updatedAt: failedAt } },
   );
 }
 
@@ -167,7 +167,7 @@ async function getReusablePendingSession(stripe, requestId) {
   if (!existing) return null;
 
   const session = await stripe.checkout.sessions.retrieve(
-    existing.transactionId
+    existing.transactionId,
   );
   if (session.payment_status === "paid") {
     const verified = await markVerifiedPayment(session);
@@ -221,7 +221,7 @@ export async function createCheckoutSession(req, res, next) {
     }).lean();
     if (paidPayment) {
       const session = await stripe.checkout.sessions.retrieve(
-        paidPayment.transactionId
+        paidPayment.transactionId,
       );
       await markVerifiedPayment(session);
       return fail(res, 409, "This request is already paid");
@@ -232,14 +232,18 @@ export async function createCheckoutSession(req, res, next) {
       return fail(res, 409, "This request is already paid");
     }
     if (reusable?.invalid) {
-      return fail(res, 409, "The existing payment session could not be verified");
+      return fail(
+        res,
+        409,
+        "The existing payment session could not be verified",
+      );
     }
     if (reusable?.pending) {
       if (reusable.url) return res.json({ success: true, url: reusable.url });
       return fail(
         res,
         409,
-        "A payment is still being confirmed. Please check again shortly."
+        "A payment is still being confirmed. Please check again shortly.",
       );
     }
 
@@ -261,17 +265,17 @@ export async function createCheckoutSession(req, res, next) {
         $set: {
           paymentSessionLockToken: lockToken,
           paymentSessionLockExpiresAt: new Date(
-            lockNow.getTime() + 5 * 60 * 1000
+            lockNow.getTime() + 5 * 60 * 1000,
           ),
         },
       },
-      { new: true }
+      { new: true },
     );
     if (!lockedRequest) {
       return fail(
         res,
         409,
-        "A payment session is being prepared. Please retry in a moment."
+        "A payment session is being prepared. Please retry in a moment.",
       );
     }
 
@@ -284,7 +288,7 @@ export async function createCheckoutSession(req, res, next) {
         return fail(
           res,
           409,
-          "The existing payment session could not be verified"
+          "The existing payment session could not be verified",
         );
       }
       if (reusable?.pending) {
@@ -294,14 +298,13 @@ export async function createCheckoutSession(req, res, next) {
         return fail(
           res,
           409,
-          "A payment is still being confirmed. Please check again shortly."
+          "A payment is still being confirmed. Please check again shortly.",
         );
       }
 
-      const clientUrl = (process.env.CLIENT_URL || "http://localhost:3000").replace(
-        /\/$/,
-        ""
-      );
+      const clientUrl = (
+        process.env.CLIENT_URL || "https://eco-pickup-client.vercel.app"
+      ).replace(/\/$/, "");
       const session = await stripe.checkout.sessions.create(
         {
           mode: "payment",
@@ -325,7 +328,7 @@ export async function createCheckoutSession(req, res, next) {
           success_url: `${clientUrl}/dashboard/payment/success?session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${clientUrl}/dashboard/payment/cancel`,
         },
-        { idempotencyKey: lockToken }
+        { idempotencyKey: lockToken },
       );
 
       try {
@@ -355,7 +358,7 @@ export async function createCheckoutSession(req, res, next) {
               paymentSessionId: session.id,
               updatedAt: new Date(),
             },
-          }
+          },
         );
         if (requestUpdate.matchedCount === 0) {
           const latestRequest = await CollectionRequest.findById(request._id)
@@ -367,16 +370,16 @@ export async function createCheckoutSession(req, res, next) {
           if (!wasConfirmed) {
             await Payment.updateOne(
               { transactionId: session.id, status: "PENDING" },
-              { $set: { status: "FAILED", updatedAt: new Date() } }
+              { $set: { status: "FAILED", updatedAt: new Date() } },
             );
             await stripe.checkout.sessions.expire(session.id);
           }
           return fail(
             res,
             409,
-            wasConfirmed
-              ? "This payment was already confirmed. Refresh the request to see its status."
-              : "The request changed while payment was being prepared. Please try again."
+            wasConfirmed ?
+              "This payment was already confirmed. Refresh the request to see its status."
+            : "The request changed while payment was being prepared. Please try again.",
           );
         }
       } catch (error) {
@@ -385,7 +388,7 @@ export async function createCheckoutSession(req, res, next) {
         } catch (expireError) {
           console.error(
             `Could not expire Stripe session ${session.id} after setup failed:`,
-            expireError
+            expireError,
           );
         }
         throw error;
@@ -400,7 +403,7 @@ export async function createCheckoutSession(req, res, next) {
             paymentSessionLockToken: "",
             paymentSessionLockExpiresAt: "",
           },
-        }
+        },
       );
     }
   } catch (error) {
@@ -411,9 +414,9 @@ export async function createCheckoutSession(req, res, next) {
 export async function getMyPaymentSession(req, res, next) {
   try {
     const sessionId =
-      typeof req.params.sessionId === "string"
-        ? req.params.sessionId.trim()
-        : "";
+      typeof req.params.sessionId === "string" ?
+        req.params.sessionId.trim()
+      : "";
     if (!sessionId || sessionId.length > 255) {
       return fail(res, 400, "Invalid payment session ID");
     }
