@@ -136,3 +136,64 @@ test("chat gives a safe, actionable message when Gemini rejects API access", asy
     else process.env.GEMINI_API_KEY = originalApiKey;
   }
 });
+
+test("chat retries Gemini once after a service-unavailable response", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalFind = WasteCategory.find;
+  const originalApiKey = process.env.GEMINI_API_KEY;
+  const originalWarn = console.warn;
+  let attempts = 0;
+  let responseBody;
+
+  try {
+    process.env.GEMINI_API_KEY = "test-key";
+    WasteCategory.find = () => ({
+      select() {
+        return this;
+      },
+      sort() {
+        return this;
+      },
+      async lean() {
+        return [];
+      },
+    });
+    globalThis.fetch = async () => {
+      attempts += 1;
+      if (attempts === 1) return new Response(null, { status: 503 });
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "Hello!" }] } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    console.warn = () => {};
+
+    const response = {
+      json(body) {
+        responseBody = body;
+      },
+      status(status) {
+        throw new Error(`Expected success, got HTTP ${status}`);
+      },
+    };
+
+    await chat(
+      { body: { messages: [{ role: "user", text: "Say hello." }] } },
+      response,
+      (error) => {
+        throw error;
+      },
+    );
+
+    assert.equal(attempts, 2);
+    assert.deepEqual(responseBody, { success: true, text: "Hello!" });
+  } finally {
+    globalThis.fetch = originalFetch;
+    WasteCategory.find = originalFind;
+    console.warn = originalWarn;
+    if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalApiKey;
+  }
+});

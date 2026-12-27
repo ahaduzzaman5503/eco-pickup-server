@@ -13,6 +13,7 @@ Do not invent or claim access to collection records, payment information, accoun
 const MAX_HISTORY = 12;
 const MAX_MESSAGE_LENGTH = 4000;
 const REQUEST_TIMEOUT_MS = 45000;
+const GEMINI_RETRY_DELAY_MS = 250;
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -33,6 +34,9 @@ function getGeminiErrorMessage(status) {
   }
   if (status === 429) {
     return "Gemini usage is rate-limited or over quota. Check Google AI Studio usage.";
+  }
+  if (status === 503) {
+    return "Gemini is temporarily unavailable. Please try again shortly.";
   }
   return "AI assistant is temporarily unavailable";
 }
@@ -113,30 +117,38 @@ export async function chat(req, res, next) {
 
     let response;
     try {
-      response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const body = JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemInstruction }],
+        },
+        contents: messages.map((message) => ({
+          role: message.role === "assistant" ? "model" : "user",
+          parts: [{ text: message.text }],
+        })),
+        generationConfig: {
+          thinkingConfig: { thinkingLevel: "low" },
+          maxOutputTokens: 500,
+        },
+      });
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        response = await fetch(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "x-goog-api-key": apiKey,
           },
           signal: controller.signal,
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: systemInstruction }],
-            },
-            contents: messages.map((message) => ({
-              role: message.role === "assistant" ? "model" : "user",
-              parts: [{ text: message.text }],
-            })),
-            generationConfig: {
-              thinkingConfig: { thinkingLevel: "low" },
-              maxOutputTokens: 500,
-            },
-          }),
-        }
-      );
+          body,
+        });
+
+        if (response.status !== 503 || attempt === 1) break;
+        console.warn("Gemini returned HTTP 503; retrying once");
+        await new Promise((resolve) =>
+          setTimeout(resolve, GEMINI_RETRY_DELAY_MS),
+        );
+      }
     } catch (requestError) {
       const timedOut = requestError.name === "AbortError";
       if (timedOut) {
