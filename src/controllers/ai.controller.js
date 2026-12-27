@@ -112,7 +112,7 @@ export async function chat(req, res, next) {
               parts: [{ text: message.text }],
             })),
             generationConfig: {
-              thinkingConfig: { thinkingLevel: "LOW" },
+              thinkingConfig: { thinkingLevel: "low" },
               maxOutputTokens: 500,
             },
           }),
