@@ -13,7 +13,7 @@ test("chat sends Gemini's supported thinking level and returns model text", asyn
 
   try {
     process.env.GEMINI_API_KEY = "test-key";
-    process.env.GEMINI_MODEL = "gemini-3.8-flash";
+    process.env.GEMINI_MODEL = "gemini-helium";
     WasteCategory.find = () => ({
       select() {
         return this;

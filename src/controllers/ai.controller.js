@@ -90,7 +90,7 @@ export async function chat(req, res, next) {
     return fail(res, 503, "AI assistant is not configured");
   }
 
-  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-helium";
   if (!/^[A-Za-z0-9._-]+$/.test(model)) {
     return fail(res, 503, "AI assistant configuration is invalid");
   }
