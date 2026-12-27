@@ -9,7 +9,7 @@ function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
 }
 
-function matchesPaymentSession(session, payment) {
+export function matchesPaymentSession(session, payment) {
   return (
     session.mode === "payment" &&
     session.metadata?.requestId === payment.requestId.toString() &&
@@ -20,6 +20,22 @@ function matchesPaymentSession(session, payment) {
   );
 }
 
+function getPaymentIntentId(session) {
+  return typeof session.payment_intent === "string" ?
+      session.payment_intent
+    : session.payment_intent?.id || "";
+}
+
+export function matchesPaymentIntent(paymentIntent, payment, expectedId) {
+  return (
+    Boolean(expectedId) &&
+    paymentIntent?.id === expectedId &&
+    paymentIntent.status === "succeeded" &&
+    paymentIntent.amount_received === Math.round(Number(payment.amount) * 100) &&
+    paymentIntent.currency?.toLowerCase() === payment.currency.toLowerCase()
+  );
+}
+
 async function markVerifiedPayment(session) {
   if (session.payment_status !== "paid") return false;
 
@@ -27,6 +43,20 @@ async function markVerifiedPayment(session) {
   if (!payment || !matchesPaymentSession(session, payment)) {
     console.error(
       `Ignoring unrecognized or mismatched paid Stripe session ${session.id}`,
+    );
+    return false;
+  }
+
+  const paymentIntentId = getPaymentIntentId(session);
+  if (!paymentIntentId) {
+    console.error(`Paid Stripe session ${session.id} has no payment intent`);
+    return false;
+  }
+  const paymentIntent =
+    await getStripe().paymentIntents.retrieve(paymentIntentId);
+  if (!matchesPaymentIntent(paymentIntent, payment, paymentIntentId)) {
+    console.error(
+      `Ignoring paid Stripe session ${session.id} with an unverified payment intent`,
     );
     return false;
   }
@@ -46,6 +76,10 @@ async function markVerifiedPayment(session) {
   const paidAt = new Date();
 
   if (payment.status === "PAID") {
+    await Payment.updateOne(
+      { _id: payment._id, status: "PAID" },
+      { $set: { paymentIntentId } },
+    );
     const requestUpdate = await CollectionRequest.updateOne(requestFilter, {
       $set: {
         status: "PAID",
@@ -96,6 +130,7 @@ async function markVerifiedPayment(session) {
     {
       $set: {
         status: "PAID",
+        paymentIntentId,
         paidAt,
         method: session.payment_method_types?.[0] || "Stripe",
         gatewayResponse: session,
@@ -133,15 +168,16 @@ async function markFailedPayment(session) {
   }
 
   const failedAt = new Date();
+  const paymentIntentId = getPaymentIntentId(session);
+  const failedPaymentUpdate = {
+    status: "FAILED",
+    gatewayResponse: session,
+    updatedAt: failedAt,
+  };
+  if (paymentIntentId) failedPaymentUpdate.paymentIntentId = paymentIntentId;
   const paymentUpdate = await Payment.updateOne(
     { _id: payment._id, status: "PENDING" },
-    {
-      $set: {
-        status: "FAILED",
-        gatewayResponse: session,
-        updatedAt: failedAt,
-      },
-    },
+    { $set: failedPaymentUpdate },
   );
   if (paymentUpdate.modifiedCount === 0) return;
 
@@ -303,7 +339,9 @@ export async function createCheckoutSession(req, res, next) {
       }
 
       const clientUrl = (
-        process.env.CLIENT_URL || "https://eco-pickup-client.vercel.app"
+        process.env.FRONTEND_URL ||
+        process.env.CLIENT_URL ||
+        "https://eco-pickup-client.vercel.app"
       ).replace(/\/$/, "");
       const session = await stripe.checkout.sessions.create(
         {
@@ -325,6 +363,12 @@ export async function createCheckoutSession(req, res, next) {
             requestId: request._id.toString(),
             customerId: req.user.id,
           },
+          payment_intent_data: {
+            metadata: {
+              requestId: request._id.toString(),
+              customerId: req.user.id,
+            },
+          },
           success_url: `${clientUrl}/dashboard/payment/success?session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${clientUrl}/dashboard/payment/cancel`,
         },
@@ -339,6 +383,7 @@ export async function createCheckoutSession(req, res, next) {
           amount: request.finalFee,
           currency: "BDT",
           method: "Stripe",
+          paymentIntentId: getPaymentIntentId(session) || null,
           status: "PENDING",
           sessionUrl: session.url,
           gatewayResponse: {},
@@ -444,7 +489,9 @@ export async function getMyPaymentSession(req, res, next) {
 
     const [latestPayment, request] = await Promise.all([
       Payment.findById(payment._id)
-        .select("transactionId amount currency method status paidAt")
+        .select(
+          "transactionId paymentIntentId amount currency method status paidAt",
+        )
         .lean(),
       CollectionRequest.findOne({
         _id: payment.requestId,

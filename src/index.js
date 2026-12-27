@@ -7,6 +7,7 @@ import { connectDB } from "./config/db.js";
 import userRoutes from "./routes/user.routes.js";
 import publicRoutes from "./routes/public.routes.js";
 import customerRoutes from "./routes/customer.routes.js";
+import paymentRoutes from "./routes/payment.routes.js";
 import profileRoutes from "./routes/profile.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import operatorRoutes from "./routes/operator.routes.js";
@@ -17,9 +18,10 @@ import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const frontendUrl = process.env.FRONTEND_URL || process.env.CLIENT_URL;
 
 // Middleware
-app.use(cors({ origin: process.env.CLIENT_URL }));
+app.use(cors({ origin: frontendUrl }));
 app.use(async (req, res, next) => {
   try {
     await connectDB();
@@ -29,16 +31,15 @@ app.use(async (req, res, next) => {
   }
 });
 
-app.post(
-  "/api/webhooks/stripe",
-  express.raw({ type: "application/json" }),
-  handleStripeWebhook
-);
+const stripeWebhook = express.raw({ type: "application/json" });
+app.post("/api/payments/webhook", stripeWebhook, handleStripeWebhook);
+app.post("/api/webhooks/stripe", stripeWebhook, handleStripeWebhook);
 
 app.use(express.json());
 
 app.use("/api", userRoutes);
 app.use("/api", publicRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/api/customer", customerRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/admin", adminRoutes);

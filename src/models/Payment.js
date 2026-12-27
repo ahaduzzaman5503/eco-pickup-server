@@ -21,6 +21,11 @@ const paymentSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+    paymentIntentId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     sessionUrl: {
       type: String,
       trim: true,
