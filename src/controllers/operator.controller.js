@@ -2,7 +2,20 @@ import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
 import RecyclingCenter from "../models/RecyclingCenter.js";
 import { REQUEST_STATUSES } from "../config/constants.js";
-import { createNotification } from "../utils/notifications.js";
+import {
+  createNotification,
+  createRoleNotifications,
+} from "../utils/notifications.js";
+import { getListSort } from "../utils/listQuery.js";
+
+const REQUEST_SORTS = {
+  newest: { createdAt: -1, _id: 1 },
+  oldest: { createdAt: 1, _id: 1 },
+  pickup_soonest: { preferredPickupDate: 1, _id: 1 },
+  pickup_latest: { preferredPickupDate: -1, _id: 1 },
+  request_asc: { requestNumber: 1, _id: 1 },
+  request_desc: { requestNumber: -1, _id: 1 },
+};
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -140,6 +153,7 @@ export async function getOperatorStats(req, res, next) {
 export async function listAssignedRequests(req, res, next) {
   try {
     const { page, limit } = getPagination(req.query);
+    const sort = getListSort(req.query, REQUEST_SORTS, "newest");
     const filter = { operatorId: req.user._id };
     const status = typeof req.query.status === "string" ? req.query.status : "";
     const search =
@@ -152,6 +166,9 @@ export async function listAssignedRequests(req, res, next) {
       filter.status = status;
     }
     if (search) {
+      if (search.length > 100) {
+        return fail(res, 400, "Search must be 100 characters or less");
+      }
       filter.requestNumber = {
         $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
         $options: "i",
@@ -160,7 +177,7 @@ export async function listAssignedRequests(req, res, next) {
 
     const [requests, total] = await Promise.all([
       CollectionRequest.find(filter)
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -313,16 +330,30 @@ export async function recordCollection(req, res, next) {
       if (!mongoose.isValidObjectId(categoryId) || seen.has(categoryId)) {
         return fail(res, 400, "Invalid or duplicate category");
       }
-      seen.add(categoryId);
+      const normalizedCategoryId = new mongoose.Types.ObjectId(
+        categoryId
+      ).toString();
+      if (seen.has(normalizedCategoryId)) {
+        return fail(res, 400, "Invalid or duplicate category");
+      }
+      seen.add(normalizedCategoryId);
 
-      const selected = selectedMap.get(categoryId);
+      const selected = selectedMap.get(normalizedCategoryId);
       if (!selected) {
         return fail(res, 400, "A category does not belong to this request");
       }
 
       const actualWeight = Number(item.actualWeight);
-      if (!Number.isFinite(actualWeight) || actualWeight <= 0) {
-        return fail(res, 400, "Actual weight must be greater than 0");
+      if (
+        !Number.isFinite(actualWeight) ||
+        actualWeight <= 0 ||
+        actualWeight > 100000
+      ) {
+        return fail(
+          res,
+          400,
+          "Actual weight must be greater than 0 and no more than 100,000 kg"
+        );
       }
 
       selected.actualWeight = actualWeight;
@@ -332,15 +363,32 @@ export async function recordCollection(req, res, next) {
     if (seen.size !== request.categories.length) {
       return fail(res, 400, "Record actual weight for every selected category");
     }
+    if (!Number.isFinite(finalFee) || finalFee <= 0) {
+      return fail(res, 400, "The final collection fee could not be calculated");
+    }
 
-    request.collectionProofImage =
+    if (
+      (req.body.collectionProofImage !== undefined &&
+        typeof req.body.collectionProofImage !== "string") ||
+      (req.body.collectionNotes !== undefined &&
+        typeof req.body.collectionNotes !== "string")
+    ) {
+      return fail(res, 400, "Collection proof and notes must be text values");
+    }
+    const collectionProofImage =
       typeof req.body.collectionProofImage === "string"
         ? req.body.collectionProofImage.trim()
         : "";
-    request.collectionNotes =
+    const collectionNotes =
       typeof req.body.collectionNotes === "string"
         ? req.body.collectionNotes.trim()
         : "";
+    if (collectionProofImage.length > 500 || collectionNotes.length > 1000) {
+      return fail(res, 400, "Collection proof or notes exceed the allowed length");
+    }
+
+    request.collectionProofImage = collectionProofImage;
+    request.collectionNotes = collectionNotes;
     request.collectedAt = new Date();
     request.finalFee = finalFee;
     request.status = "COLLECTED";
@@ -449,11 +497,20 @@ export async function recordRecycling(req, res, next) {
       if (!mongoose.isValidObjectId(categoryId) || seen.has(categoryId)) {
         return fail(res, 400, "Invalid or duplicate category");
       }
-      seen.add(categoryId);
+      const normalizedCategoryId = new mongoose.Types.ObjectId(
+        categoryId
+      ).toString();
+      if (seen.has(normalizedCategoryId)) {
+        return fail(res, 400, "Invalid or duplicate category");
+      }
+      seen.add(normalizedCategoryId);
 
-      const selected = selectedMap.get(categoryId);
+      const selected = selectedMap.get(normalizedCategoryId);
       if (!selected || selected.actualWeight == null) {
         return fail(res, 400, "Invalid category or missing actual weight");
+      }
+      if (selected.processingStatus === "PROCESSED") {
+        return fail(res, 409, "This category has already been processed");
       }
 
       const recyclable = Number(item.recyclableWeight);
@@ -474,10 +531,28 @@ export async function recordRecycling(req, res, next) {
         );
       }
 
+      if (
+        (item.recyclingCenter !== undefined &&
+          typeof item.recyclingCenter !== "string") ||
+        (item.processingNotes !== undefined &&
+          typeof item.processingNotes !== "string")
+      ) {
+        return fail(res, 400, "Recycling center and notes must be text values");
+      }
       const recyclingCenter =
         typeof item.recyclingCenter === "string"
           ? item.recyclingCenter.trim()
           : "";
+      const processingNotes =
+        typeof item.processingNotes === "string"
+          ? item.processingNotes.trim()
+          : "";
+      if (
+        recyclingCenter.length > 200 ||
+        processingNotes.length > 1000
+      ) {
+        return fail(res, 400, "Recycling center or processing notes are too long");
+      }
       if (recyclingCenter && !activeCenterNames.has(recyclingCenter)) {
         return fail(res, 400, "Select an active recycling center");
       }
@@ -485,10 +560,7 @@ export async function recordRecycling(req, res, next) {
       selected.recyclableWeight = recyclable;
       selected.nonRecyclableWeight = nonRecyclable;
       selected.recyclingCenter = recyclingCenter;
-      selected.processingNotes =
-        typeof item.processingNotes === "string"
-          ? item.processingNotes.trim()
-          : "";
+      selected.processingNotes = processingNotes;
       selected.processingStatus = "PROCESSED";
     }
 
@@ -528,13 +600,22 @@ export async function completeRequest(req, res, next) {
     request.status = "COMPLETED";
     await request.save();
 
-    await createNotification({
-      userId: request.customerId,
-      title: "Collection completed",
-      message: `${request.requestNumber} recycling processing is complete`,
-      type: "completion",
-      link: `/dashboard/requests/${request._id}`,
-    });
+    await Promise.all([
+      createNotification({
+        userId: request.customerId,
+        title: "Recycling completed",
+        message: `${request.requestNumber} recycling processing is complete`,
+        type: "completion",
+        link: `/dashboard/requests/${request._id}`,
+      }),
+      createRoleNotifications({
+        role: "admin",
+        title: "Recycling completed",
+        message: `${request.requestNumber} has completed recycling processing`,
+        type: "completion",
+        link: `/admin/requests`,
+      }),
+    ]);
 
     res.json({ success: true, request });
   } catch (error) {

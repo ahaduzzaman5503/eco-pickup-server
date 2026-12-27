@@ -42,6 +42,7 @@ export async function getAdminAnalytics(req, res, next) {
       ]),
       CollectionRequest.aggregate([
         { $unwind: "$categories" },
+        { $match: { "categories.actualWeight": { $gt: 0 } } },
         {
           $group: {
             _id: "$categories.categoryName",
@@ -77,7 +78,7 @@ export async function getAdminAnalytics(req, res, next) {
       CollectionRequest.aggregate([
         {
           $group: {
-            _id: "$areaName",
+            _id: { $ifNull: ["$areaName", "Unspecified area"] },
             requests: { $sum: 1 },
             collectedWeight: {
               $sum: {
@@ -109,16 +110,17 @@ export async function getAdminAnalytics(req, res, next) {
         { $unwind: "$categories" },
         {
           $match: {
-            "categories.recyclingCenter": { $nin: ["", null] },
+            "categories.processingStatus": "PROCESSED",
+            "categories.recyclingCenter": { $type: "string", $ne: "" },
           },
         },
         {
           $group: {
             _id: "$categories.recyclingCenter",
+            requestIds: { $addToSet: "$_id" },
             recyclableWeight: {
               $sum: { $ifNull: ["$categories.recyclableWeight", 0] },
             },
-            requests: { $sum: 1 },
           },
         },
         { $sort: { recyclableWeight: -1 } },
@@ -127,7 +129,7 @@ export async function getAdminAnalytics(req, res, next) {
             _id: 0,
             center: "$_id",
             recyclableWeight: 1,
-            requests: 1,
+            requests: { $size: "$requestIds" },
           },
         },
       ]),

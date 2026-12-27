@@ -2,6 +2,16 @@ import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
 import WasteCategory from "../models/WasteCategory.js";
 import { validateCategoryInput } from "../utils/adminValidator.js";
+import { getListSort } from "../utils/listQuery.js";
+
+const CATEGORY_SORTS = {
+  newest: { createdAt: -1, _id: 1 },
+  oldest: { createdAt: 1, _id: 1 },
+  name_asc: { name: 1, _id: 1 },
+  name_desc: { name: -1, _id: 1 },
+  price_low: { pricePerKg: 1, name: 1 },
+  price_high: { pricePerKg: -1, name: 1 },
+};
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -16,18 +26,26 @@ function getPagination(query) {
 export async function listCategories(req, res, next) {
   try {
     const { page, limit } = getPagination(req.query);
+    const sort = getListSort(req.query, CATEGORY_SORTS, "newest");
     const filter = {};
     if (req.query.active !== undefined) {
+      if (!["true", "false"].includes(req.query.active)) {
+        return fail(res, 400, "Active filter must be true or false");
+      }
       filter.active = req.query.active === "true";
     }
     if (typeof req.query.search === "string" && req.query.search.trim()) {
-      const search = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const query = req.query.search.trim();
+      if (query.length > 100) {
+        return fail(res, 400, "Search must be 100 characters or less");
+      }
+      const search = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.name = { $regex: search, $options: "i" };
     }
 
     const [categories, total] = await Promise.all([
       WasteCategory.find(filter)
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),

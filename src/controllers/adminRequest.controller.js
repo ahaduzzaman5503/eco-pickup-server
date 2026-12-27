@@ -1,7 +1,20 @@
 import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
-import { REQUEST_STATUSES } from "../config/constants.js";
+import {
+  PAYMENT_STATUSES,
+  REQUEST_STATUSES,
+} from "../config/constants.js";
 import { createNotification } from "../utils/notifications.js";
+import { getListSort } from "../utils/listQuery.js";
+
+const REQUEST_SORTS = {
+  newest: { createdAt: -1, _id: 1 },
+  oldest: { createdAt: 1, _id: 1 },
+  pickup_soonest: { preferredPickupDate: 1, _id: 1 },
+  pickup_latest: { preferredPickupDate: -1, _id: 1 },
+  request_asc: { requestNumber: 1, _id: 1 },
+  request_desc: { requestNumber: -1, _id: 1 },
+};
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -16,6 +29,7 @@ function getPagination(query) {
 export async function listRequests(req, res, next) {
   try {
     const { page, limit } = getPagination(req.query);
+    const sort = getListSort(req.query, REQUEST_SORTS, "newest");
     const match = {};
     const status = typeof req.query.status === "string" ? req.query.status : "";
     const paymentStatus =
@@ -32,6 +46,12 @@ export async function listRequests(req, res, next) {
       match.status = status;
     }
     if (paymentStatus) match.paymentStatus = paymentStatus;
+    if (paymentStatus && !PAYMENT_STATUSES.includes(paymentStatus)) {
+      return fail(res, 400, "Invalid payment status");
+    }
+    if (search.length > 100) {
+      return fail(res, 400, "Search must be 100 characters or less");
+    }
 
     const pipeline = [
       { $match: match },
@@ -59,7 +79,7 @@ export async function listRequests(req, res, next) {
     }
 
     pipeline.push(
-      { $sort: { createdAt: -1, _id: 1 } },
+      { $sort: sort },
       {
         $facet: {
           items: [

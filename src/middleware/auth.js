@@ -3,6 +3,11 @@ import { ObjectId } from "mongodb";
 import mongoose from "mongoose";
 
 const JWKS = createRemoteJWKSet(new URL(process.env.AUTH_JWKS_URL));
+const AUTH_ISSUER = process.env.AUTH_ISSUER;
+const AUTH_AUDIENCE = process.env.AUTH_AUDIENCE || AUTH_ISSUER;
+if (!AUTH_ISSUER || !AUTH_AUDIENCE) {
+  throw new Error("AUTH_ISSUER and AUTH_AUDIENCE must be configured");
+}
 
 function sendError(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -11,16 +16,19 @@ function sendError(res, status, message) {
 export async function verifyToken(req, res, next) {
   try {
     const header = req.headers.authorization || "";
-    const [scheme, token] = header.split(" ");
+    const match = /^Bearer ([^\s]+)$/.exec(header);
+    const token = match?.[1];
 
-    if (scheme !== "Bearer" || !token) {
+    if (!token) {
       return sendError(res, 401, "Authentication required");
     }
 
     let payload;
     try {
       const result = await jwtVerify(token, JWKS, {
-        issuer: process.env.AUTH_ISSUER,
+        issuer: AUTH_ISSUER,
+        audience: AUTH_AUDIENCE,
+        algorithms: ["EdDSA"],
       });
       payload = result.payload;
     } catch (error) {

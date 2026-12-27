@@ -1,6 +1,16 @@
 import mongoose from "mongoose";
 import CollectionRequest from "../models/CollectionRequest.js";
 import RecyclingCenter from "../models/RecyclingCenter.js";
+import { getListSort } from "../utils/listQuery.js";
+
+const CENTER_SORTS = {
+  newest: { createdAt: -1, _id: 1 },
+  oldest: { createdAt: 1, _id: 1 },
+  name_asc: { name: 1, _id: 1 },
+  name_desc: { name: -1, _id: 1 },
+  city_asc: { city: 1, name: 1 },
+  city_desc: { city: -1, name: 1 },
+};
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -56,12 +66,20 @@ function validate(body = {}) {
 export async function listRecyclingCenters(req, res, next) {
   try {
     const { page, limit } = getPagination(req.query);
+    const sort = getListSort(req.query, CENTER_SORTS, "name_asc");
     const filter = {};
     if (req.query.active !== undefined) {
+      if (!["true", "false"].includes(req.query.active)) {
+        return fail(res, 400, "Active filter must be true or false");
+      }
       filter.active = req.query.active === "true";
     }
     if (typeof req.query.search === "string" && req.query.search.trim()) {
-      const search = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const query = req.query.search.trim();
+      if (query.length > 100) {
+        return fail(res, 400, "Search must be 100 characters or less");
+      }
+      const search = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [
         { name: { $regex: search, $options: "i" } },
         { city: { $regex: search, $options: "i" } },
@@ -70,7 +88,7 @@ export async function listRecyclingCenters(req, res, next) {
 
     const [centers, total] = await Promise.all([
       RecyclingCenter.find(filter)
-        .sort({ name: 1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),

@@ -42,7 +42,7 @@ export function validateCollectionRequest(body = {}) {
       const weight = Number(item.estimatedWeight);
       if (!Number.isFinite(weight) || weight <= 0 || weight > 100000) {
         errors[`categories.${index}.estimatedWeight`] =
-          "Estimated weight must be greater than 0";
+          "Estimated weight must be greater than 0 and no more than 100,000 kg";
       }
 
       const description =
@@ -92,8 +92,8 @@ export function validateCollectionRequest(body = {}) {
     typeof body.preferredTimeSlot === "string"
       ? body.preferredTimeSlot.trim()
       : "";
-  if (!preferredTimeSlot) {
-    errors.preferredTimeSlot = "Preferred time slot is required";
+  if (!preferredTimeSlot || preferredTimeSlot.length > 100) {
+    errors.preferredTimeSlot = "Preferred time slot must be 1 to 100 characters";
   } else {
     data.preferredTimeSlot = preferredTimeSlot;
   }

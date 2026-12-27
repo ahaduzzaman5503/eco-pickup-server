@@ -2,6 +2,14 @@ import mongoose from "mongoose";
 import { hashPassword } from "@better-auth/utils/password";
 import CollectionRequest from "../models/CollectionRequest.js";
 import { validateOperatorInput } from "../utils/adminValidator.js";
+import { getListSort } from "../utils/listQuery.js";
+
+const OPERATOR_SORTS = {
+  newest: { createdAt: -1, _id: 1 },
+  oldest: { createdAt: 1, _id: 1 },
+  name_asc: { name: 1, _id: 1 },
+  name_desc: { name: -1, _id: 1 },
+};
 
 function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
@@ -27,11 +35,15 @@ function formatOperator(user) {
 export async function listOperators(req, res, next) {
   try {
     const { page, limit } = getPagination(req.query);
+    const sort = getListSort(req.query, OPERATOR_SORTS, "newest");
     const users = mongoose.connection.db.collection("user");
     const filter = { role: "operator" };
 
     if (typeof req.query.search === "string" && req.query.search.trim()) {
       const search = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (search.length > 100) {
+        return fail(res, 400, "Search must be 100 characters or less");
+      }
       filter.$or = [
         { name: { $regex: search, $options: "i" } },
         { email: { $regex: search, $options: "i" } },
@@ -39,6 +51,9 @@ export async function listOperators(req, res, next) {
     }
 
     if (req.query.active !== undefined) {
+      if (!["true", "false"].includes(req.query.active)) {
+        return fail(res, 400, "Active filter must be true or false");
+      }
       filter.active =
         req.query.active === "true" ? { $ne: false } : false;
     }
@@ -46,7 +61,7 @@ export async function listOperators(req, res, next) {
     const [items, total] = await Promise.all([
       users
         .find(filter)
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .toArray(),

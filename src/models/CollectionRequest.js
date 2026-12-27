@@ -36,6 +36,7 @@ const selectedCategorySchema = new mongoose.Schema(
     actualWeight: {
       type: Number,
       min: 0,
+      max: 100000,
       default: null,
     },
     unitPrice: {

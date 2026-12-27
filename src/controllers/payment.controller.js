@@ -11,6 +11,7 @@ function fail(res, status, message) {
 
 function matchesPaymentSession(session, payment) {
   return (
+    session.mode === "payment" &&
     session.metadata?.requestId === payment.requestId.toString() &&
     session.metadata?.customerId === payment.customerId.toString() &&
     session.client_reference_id === payment.customerId.toString() &&
@@ -124,12 +125,9 @@ async function markFailedPayment(session) {
   const payment = await Payment.findOne({ transactionId: session.id });
   if (!payment) return;
 
-  if (
-    session.metadata?.requestId &&
-    session.metadata.requestId !== payment.requestId.toString()
-  ) {
+  if (!matchesPaymentSession(session, payment)) {
     console.error(
-      `Ignoring mismatched failed Stripe session ${session.id}`
+      `Ignoring unrecognized or mismatched failed Stripe session ${session.id}`
     );
     return;
   }
@@ -347,6 +345,8 @@ export async function createCheckoutSession(req, res, next) {
             _id: request._id,
             customerId: req.user._id,
             status: "AWAITING_PAYMENT",
+            paymentStatus: { $in: ["UNPAID", "PENDING", "FAILED"] },
+            finalFee: request.finalFee,
             paymentSessionLockToken: lockToken,
           },
           {
@@ -358,15 +358,25 @@ export async function createCheckoutSession(req, res, next) {
           }
         );
         if (requestUpdate.matchedCount === 0) {
-          await Payment.updateOne(
-            { transactionId: session.id, status: "PENDING" },
-            { $set: { status: "FAILED", updatedAt: new Date() } }
-          );
-          await stripe.checkout.sessions.expire(session.id);
+          const latestRequest = await CollectionRequest.findById(request._id)
+            .select("status paidTransactionId")
+            .lean();
+          const wasConfirmed =
+            latestRequest?.status === "PAID" &&
+            latestRequest.paidTransactionId === session.id;
+          if (!wasConfirmed) {
+            await Payment.updateOne(
+              { transactionId: session.id, status: "PENDING" },
+              { $set: { status: "FAILED", updatedAt: new Date() } }
+            );
+            await stripe.checkout.sessions.expire(session.id);
+          }
           return fail(
             res,
             409,
-            "The request changed while payment was being prepared. Please try again."
+            wasConfirmed
+              ? "This payment was already confirmed. Refresh the request to see its status."
+              : "The request changed while payment was being prepared. Please try again."
           );
         }
       } catch (error) {
