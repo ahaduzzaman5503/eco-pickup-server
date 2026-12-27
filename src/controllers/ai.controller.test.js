@@ -69,3 +69,70 @@ test("chat sends Gemini's supported thinking level and returns model text", asyn
     else process.env.GEMINI_MODEL = originalModel;
   }
 });
+
+test("chat gives a safe, actionable message when Gemini rejects API access", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalFind = WasteCategory.find;
+  const originalApiKey = process.env.GEMINI_API_KEY;
+  const originalLog = console.error;
+  let responseStatus;
+  let responseBody;
+
+  try {
+    process.env.GEMINI_API_KEY = "test-key";
+    WasteCategory.find = () => ({
+      select() {
+        return this;
+      },
+      sort() {
+        return this;
+      },
+      async lean() {
+        return [];
+      },
+    });
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            status: "PERMISSION_DENIED",
+            message: "Sensitive provider details must stay server-side.",
+          },
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    console.error = () => {};
+
+    const response = {
+      json(body) {
+        responseBody = body;
+      },
+      status(status) {
+        responseStatus = status;
+        return this;
+      },
+    };
+
+    await chat(
+      { body: { messages: [{ role: "user", text: "Hi" }] } },
+      response,
+      (error) => {
+        throw error;
+      },
+    );
+
+    assert.equal(responseStatus, 502);
+    assert.deepEqual(responseBody, {
+      success: false,
+      message:
+        "Gemini API access is denied. Check the server API key and Google AI API access.",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    WasteCategory.find = originalFind;
+    console.error = originalLog;
+    if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalApiKey;
+  }
+});

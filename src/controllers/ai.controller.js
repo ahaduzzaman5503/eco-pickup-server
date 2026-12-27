@@ -18,6 +18,25 @@ function fail(res, status, message) {
   return res.status(status).json({ success: false, message });
 }
 
+function getGeminiErrorMessage(status) {
+  if (status === 400) {
+    return "Gemini rejected the request. Check the configured model and request settings.";
+  }
+  if (status === 401) {
+    return "Gemini rejected the server API key. Update GEMINI_API_KEY in the backend environment.";
+  }
+  if (status === 403) {
+    return "Gemini API access is denied. Check the server API key and Google AI API access.";
+  }
+  if (status === 404) {
+    return "The configured Gemini model was not found. Check GEMINI_MODEL.";
+  }
+  if (status === 429) {
+    return "Gemini usage is rate-limited or over quota. Check Google AI Studio usage.";
+  }
+  return "AI assistant is temporarily unavailable";
+}
+
 function normalizeMessages(input) {
   if (!Array.isArray(input) || input.length === 0) {
     return { error: "A message is required" };
@@ -138,11 +157,18 @@ export async function chat(req, res, next) {
 
     const result = await response.json().catch(() => null);
     if (!response.ok) {
-      console.error(
-        "Gemini API returned an error status:",
-        response.status
-      );
-      return fail(res, 502, "AI assistant is temporarily unavailable");
+      console.error("Gemini API request was rejected:", {
+        httpStatus: response.status,
+        providerStatus:
+          typeof result?.error?.status === "string" ?
+            result.error.status
+          : "unknown",
+        providerCode:
+          Number.isInteger(result?.error?.code) ?
+            result.error.code
+          : "unknown",
+      });
+      return fail(res, 502, getGeminiErrorMessage(response.status));
     }
 
     const text = result?.candidates?.[0]?.content?.parts
@@ -150,6 +176,10 @@ export async function chat(req, res, next) {
       .join("")
       .trim();
     if (!text) {
+      console.error("Gemini returned no text:", {
+        blockReason: result?.promptFeedback?.blockReason || "none",
+        finishReason: result?.candidates?.[0]?.finishReason || "none",
+      });
       return fail(res, 502, "AI assistant returned an empty response");
     }
 
